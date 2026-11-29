@@ -4,7 +4,7 @@ import collections.abc
 import datetime
 import logging
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -166,7 +166,9 @@ class KBSchema:
         ``get_field_schemas()``, then this KB's
         ``fields``, each layer replacing a name the one below declared. A name
         kb.yaml lists in ``optional`` or ``required`` without a definition adds
-        a text field, unless a lower layer already typed it. A reserved name
+        a text field, unless a lower layer already typed it, and a name in
+        ``required`` comes back ``required``, as ``validate_entry`` refuses it
+        left empty (#232). A reserved name
         (a base Entry field: ``title``, ``tags``, ``metadata``...) is left out
         of every layer, as ``from_dict`` leaves it out of ``fields``: it is not
         a field a type declares. A type's managed fields are not removed here;
@@ -202,6 +204,10 @@ class KBSchema:
             for name in [*kb_type.optional, *kb_type.required]:
                 if isinstance(name, str):
                     fields.setdefault(name, FieldSchema(name=name))
+            for name in kb_type.required:
+                if isinstance(name, str):
+                    # A copy: the declaration itself stays as kb.yaml wrote it.
+                    fields[name] = replace(fields[name], required=True)
         return {name: f for name, f in fields.items() if name not in RESERVED_FIELD_NAMES}
 
     def declared_types(self) -> list[str]:
@@ -555,7 +561,32 @@ class KBSchema:
         # plugin-declared numbers and selects stay unchecked, as before.
         seen = set(type_schema.fields) if type_schema else set()
         list_enforce = self.validation.get("enforce", False)
-        for field_name, declared in self.type_fields(entry_type).items():
+        merged = self.type_fields(entry_type)
+
+        # A plugin's `required: true` is refused like kb.yaml's, so the merge
+        # and the write path agree (#232). kb.yaml's own `fields` and
+        # `required:` names are checked above.
+        listed = set(type_schema.required) if type_schema else set()
+        for field_name, declared in merged.items():
+            if not declared.required or field_name in seen or field_name in listed:
+                continue
+            if fields.get(field_name):
+                continue
+            finding: dict[str, Any] = {
+                "field": field_name,
+                "rule": "required",
+                "expected": "non-empty value",
+                "got": fields.get(field_name),
+            }
+            if declared.since_version is not None and 0 < entry_sv < declared.since_version:
+                note = (
+                    f"Required since version {declared.since_version}, entry is version {entry_sv}"
+                )
+                warnings.append({**finding, "severity": "warning", "note": note})
+            else:
+                errors.append(finding)
+
+        for field_name, declared in merged.items():
             if field_name in seen or declared.field_type not in LIST_FIELD_TYPES:
                 continue
             if field_name not in fields or is_empty(fields[field_name]):
