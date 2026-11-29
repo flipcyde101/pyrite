@@ -152,11 +152,21 @@ def test_a_listed_plugin_field_is_refused_once(plugin_fields):
     assert _refused(schema, "topic") == ["owner"]
 
 
-def test_a_plugin_required_field_warns_for_an_entry_older_than_the_field(plugin_fields):
+@pytest.mark.parametrize(
+    ("entry_version", "errors", "warnings"),
+    [
+        pytest.param(0, ["owner"], [], id="unversioned-entry"),
+        pytest.param(2, [], ["owner"], id="older-than-the-field"),
+        pytest.param(3, ["owner"], [], id="same-version-as-the-field"),
+    ],
+)
+def test_a_plugin_required_field_since_a_version(
+    plugin_fields, entry_version: int, errors: list[str], warnings: list[str]
+):
     plugin_fields({"topic": {"owner": {"type": "text", "required": True, "since_version": 3}}})
     schema = _schema({"topic": {"description": "d"}})
 
-    result = schema.validate_entry("topic", {"title": "t"}, {"_schema_version": 2})
+    result = schema.validate_entry("topic", {"title": "t"}, {"_schema_version": entry_version})
 
-    assert not [e for e in result["errors"] if e["rule"] == "required"]
-    assert [w["field"] for w in result["warnings"] if w["rule"] == "required"] == ["owner"]
+    assert [e["field"] for e in result["errors"] if e["rule"] == "required"] == errors
+    assert [w["field"] for w in result["warnings"] if w["rule"] == "required"] == warnings
