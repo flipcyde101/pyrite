@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from textwrap import indent
 
 import pytest
 
@@ -249,6 +250,40 @@ class TestNestedFunctionScopedImports:
         )
         graph = cic.build_import_graph(pkg)
         assert graph["pyrite.a"] == {"pyrite.b", "pyrite.c", "pyrite.d"}
+
+
+@pytest.mark.parametrize(
+    "blocks",
+    [
+        pytest.param(("with resource:",), id="with"),
+        pytest.param(("async with resource:",), id="async-with"),
+        pytest.param(("for item in items:",), id="for"),
+        pytest.param(("for item in items:\n    pass\nelse:",), id="for-else"),
+        pytest.param(("async for item in items:",), id="async-for"),
+        pytest.param(("async for item in items:\n    pass\nelse:",), id="async-for-else"),
+        pytest.param(("while ready:",), id="while"),
+        pytest.param(("while ready:\n    pass\nelse:",), id="while-else"),
+        pytest.param(("match value:", "case _:"), id="match"),
+        pytest.param(("try:\n    pass\nexcept ImportError:",), id="except"),
+        pytest.param(("try:\n    pass\nexcept* ImportError:",), id="except-star"),
+        pytest.param(("try:\n    pass\nexcept ImportError:\n    pass\nelse:",), id="try-else"),
+        pytest.param(("try:\n    pass\nfinally:",), id="finally"),
+        pytest.param(("if enabled:", "class Example:"), id="class-in-if"),
+    ],
+)
+def test_module_blocks_collect_direct_but_not_lazy_imports(tmp_path: Path, blocks: tuple[str, ...]):
+    # The checker parses the source without executing it, including top-level async blocks.
+    source = (
+        "import pkg.eager\n"
+        "def lazy():\n"
+        "    import pkg.lazy\n"
+        "async def async_lazy():\n"
+        "    import pkg.async_lazy\n"
+    )
+    for block in reversed(blocks):
+        source = block + "\n" + indent(source, "    ")
+    pkg = _write_files(tmp_path / "pkg", {"__init__.py": "", "a.py": source})
+    assert cic.build_import_graph(pkg)["pkg.a"] == {"pkg.eager"}
 
 
 class TestTypeCheckingGuards:
